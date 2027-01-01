@@ -3658,7 +3658,7 @@ async function refreshCloud() {
 
   const settingsRes = await supabaseClient
     .from("crm_settings")
-    .select("dolar_blue_ars_per_usd")
+    .select("*")
     .maybeSingle();
   if (settingsRes.error) {
     const msg = settingsRes.error.message || "";
@@ -3670,7 +3670,9 @@ async function refreshCloud() {
     } else {
       throw settingsRes.error;
     }
-  } else if (settingsRes.data && settingsRes.data.dolar_blue_ars_per_usd != null) {
+  }
+  if (!settingsRes.error) await syncStoreCosts(settingsRes.data);
+  if (!settingsRes.error && settingsRes.data && settingsRes.data.dolar_blue_ars_per_usd != null) {
     cacheCrmSettings = {
       dolarBlueArsPerUsd: Number(settingsRes.data.dolar_blue_ars_per_usd),
     };
@@ -10391,6 +10393,30 @@ function mergeCloudDolarIntoLocalStorageGoals() {
   }
 }
 
+/** Costos fijos en la nube (`crm_settings.store_costs`), así se ven en todos los dispositivos y en el panel. */
+async function saveStoreCostsToCloud(storeCosts) {
+  if (!useCloud || !supabaseClient) return;
+  const userId = await getUserId();
+  const { error } = await supabaseClient
+    .from("crm_settings")
+    .upsert({ user_id: userId, store_costs: storeCosts, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
+  if (error) console.warn("Costos fijos sin guardar en la nube:", error.message);
+}
+
+/** Manda la nube. Si todavía está vacía, sube lo que este navegador tenía cargado. */
+async function syncStoreCosts(row) {
+  if (Array.isArray(row?.store_costs) && row.store_costs.length) {
+    // Solo repinta si cambió, para no pisar lo que se esté escribiendo.
+    if (JSON.stringify(readGoals().storeCosts) !== JSON.stringify(row.store_costs)) {
+      writeGoals({ storeCosts: row.store_costs });
+      renderStoreCostRows(row.store_costs);
+    }
+    return;
+  }
+  const local = readGoals().storeCosts;
+  if (Array.isArray(local) && local.some((c) => numeric(c?.amount, 0) > 0)) await saveStoreCostsToCloud(local);
+}
+
 /** Persiste dólar blue en `crm_settings` (solo con sesión Supabase). */
 async function saveCrmSettingsDolarToCloud(dolarBlueArsPerUsd) {
   if (!useCloud || !supabaseClient) return;
@@ -15355,6 +15381,7 @@ if (btnSaveGoals) {
     if (dbIn) dbIn.value = g.dolarBlueArsPerUsd > 0 ? String(g.dolarBlueArsPerUsd) : "";
     if (useCloud) {
       await saveCrmSettingsDolarToCloud(dolarBlueArsPerUsd);
+      await saveStoreCostsToCloud(readGoals().storeCosts);
       await cloudRecomputeAllInventoryArsForUser();
       await refreshCloud();
       mirrorCloudCachesToLocal();
